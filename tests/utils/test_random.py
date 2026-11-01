@@ -34,7 +34,7 @@ def _run_basin_hopping(seed: int) -> list:
     ktn = KineticTransitionNetwork()
     optimiser = BasinHopping(ktn=ktn, potential=Camelback(),
                              similarity=StandardSimilarity(0.05, 0.05),
-                             step_taking=StandardPerturbation(max_displacement=0.7))
+                             step_taking=StandardPerturbation(max_displacement=4.0))
     optimiser.run(coords=coords, n_steps=8, conv_crit=1e-6, temperature=1.0)
     return sorted(ktn.get_minimum_energy(i) for i in range(ktn.n_minima))
 
