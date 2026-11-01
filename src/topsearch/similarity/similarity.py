@@ -159,12 +159,36 @@ class StandardSimilarity:
                 return False, node1, node2
         return True, None, None
 
+    def usable(self, positions: list, energies: list) -> bool:
+        """ Whether a stationary point can safely be added to the network.
+
+            A non-finite energy or coordinate loses every comparison it takes
+            part in rather than raising, so no later test rejects it, and once
+            in the network it corrupts the energy ordering, the barrier
+            heights and the global minimum for every other structure, not
+            only for itself. Every caller adds through this module, so one
+            check here covers basin hopping and the connection stage alike.
+        """
+        for position in positions:
+            if not np.all(np.isfinite(position)):
+                self.logger.warning("Discarding a stationary point with "
+                                    "non-finite coordinates")
+                return False
+        for energy in energies:
+            if not np.isfinite(energy):
+                self.logger.warning("Discarding a stationary point with "
+                                    f"non-finite energy {energy}")
+                return False
+        return True
+
     def test_new_minimum(self, ktn: KineticTransitionNetwork, min_coords: StandardCoordinates,
                          min_energy: float) -> None:
         """ Evaluate if a minimum is different to all current minima,
             check the minimum passes the required tests, and if both are
             True then add to network """
 
+        if not self.usable([min_coords.position], [min_energy]):
+            return
         if not self.is_new_minimum(ktn, min_coords, min_energy)[0]:
             return
         ktn.add_minimum(min_coords.position, min_energy)
@@ -178,6 +202,10 @@ class StandardSimilarity:
             all stationary points are valid. If they are then add
             transition state to network with indices of connected minima """
 
+        if not self.usable([ts_coords.position, min_plus_coords,
+                            min_minus_coords],
+                           [ts_energy, e_plus, e_minus]):
+            return
         # Check if the transition state is new or repeated
         if not self.is_new_ts(ktn, ts_coords, ts_energy)[0]:
             self.logger.debug("Repeated transition state\n")

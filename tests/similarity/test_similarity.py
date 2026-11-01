@@ -210,3 +210,70 @@ def test_test_new_ts():
     min_coords2 = ktn.get_minimum_coords(10)
     assert np.all(min_coords1 == np.array([5.0, -5.0, 5.0]))
     assert np.all(min_coords2 == np.array([-5.0, 5.0, -5.0]))
+
+def test_test_new_minimum_rejects_nan_energy():
+    """ A model that returns NaN must not put a minimum in the network.
+        NaN loses every comparison silently, so nothing downstream rejects
+        it, and it corrupts the energy ordering, the barrier heights and the
+        global minimum for every other structure, not only for itself. """
+    coords = StandardCoordinates(ndim=2, bounds=[(-500.0, 500.0),
+                                                 (-500.0, 500.0)])
+    similarity = StandardSimilarity(0.1, 0.1)
+    ktn = KineticTransitionNetwork()
+    ktn.read_network(text_path=f'{current_dir}/test_data/',
+                     text_string='.similarity')
+    coords.position = np.array([5.0, -5.0, 5.0])
+    similarity.test_new_minimum(ktn, coords, np.nan)
+    assert ktn.n_minima == 9
+
+def test_test_new_minimum_rejects_infinite_energy():
+    coords = StandardCoordinates(ndim=2, bounds=[(-500.0, 500.0),
+                                                 (-500.0, 500.0)])
+    similarity = StandardSimilarity(0.1, 0.1)
+    ktn = KineticTransitionNetwork()
+    ktn.read_network(text_path=f'{current_dir}/test_data/',
+                     text_string='.similarity')
+    coords.position = np.array([5.0, -5.0, 5.0])
+    similarity.test_new_minimum(ktn, coords, -np.inf)
+    assert ktn.n_minima == 9
+
+def test_test_new_minimum_rejects_nan_coordinates():
+    """ A finite energy does not make the geometry usable. """
+    coords = StandardCoordinates(ndim=2, bounds=[(-500.0, 500.0),
+                                                 (-500.0, 500.0)])
+    similarity = StandardSimilarity(0.1, 0.1)
+    ktn = KineticTransitionNetwork()
+    ktn.read_network(text_path=f'{current_dir}/test_data/',
+                     text_string='.similarity')
+    coords.position = np.array([5.0, np.nan, 5.0])
+    similarity.test_new_minimum(ktn, coords, -2.2938)
+    assert ktn.n_minima == 9
+
+def test_test_new_ts_rejects_nan_energy():
+    coords = StandardCoordinates(ndim=2, bounds=[(-500.0, 500.0),
+                                                 (-500.0, 500.0)])
+    similarity = StandardSimilarity(0.1, 0.1)
+    ktn = KineticTransitionNetwork()
+    ktn.read_network(text_path=f'{current_dir}/test_data/',
+                     text_string='.similarity')
+    coords.position = np.array([5.0, 5.0, 5.0])
+    similarity.test_new_ts(ktn, coords, np.nan,
+                           np.array([5.00, -3.308, 4.2449]), -2.29238,
+                           np.array([-2.60664, -4.4795e-01, 3.79735]),
+                           -1.67184)
+    assert ktn.n_ts == 8
+
+def test_test_new_ts_rejects_nan_endpoint_energy():
+    """ A NaN on either connected minimum is as poisonous as one on the
+        saddle, since both are written into the network. """
+    coords = StandardCoordinates(ndim=2, bounds=[(-500.0, 500.0),
+                                                 (-500.0, 500.0)])
+    similarity = StandardSimilarity(0.1, 0.1)
+    ktn = KineticTransitionNetwork()
+    ktn.read_network(text_path=f'{current_dir}/test_data/',
+                     text_string='.similarity')
+    coords.position = np.array([5.0, 5.0, 5.0])
+    similarity.test_new_ts(ktn, coords, -1.26930,
+                           np.array([5.0, -5.0, 5.0]), np.nan,
+                           np.array([-5.0, 5.0, -5.0]), -0.5)
+    assert ktn.n_ts == 8
