@@ -369,8 +369,14 @@ class NetworkSampling:
 
     def write_failure_condition(self) -> None:
         """ Writes reason for transition state location failure to file """
+        # Built here rather than inline because note() cannot no-op an
+        # argument that has already been evaluated, and coords is optional:
+        # without this the default, non-recording path dereferences None.
+        structures = None
+        if self.recorder is not None and self.coords is not None:
+            structures = [self.coords.position]
         note(self.recorder, 'transition_state', 'not_converged',
-             structures=[self.coords.position],
+             structures=structures,
              reason=str(self.single_ended_search.failure))
         self.logger.info("TS search did not converge. ")
         if self.single_ended_search.failure == 'SDpaths':

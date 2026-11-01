@@ -16,6 +16,7 @@ from topsearch.sampling.exploration import NetworkSampling
 from topsearch.analysis.minima_properties import get_minima_energies
 from topsearch.transition_states.hybrid_eigenvector_following import HybridEigenvectorFollowing
 from topsearch.transition_states.nudged_elastic_band import NudgedElasticBand
+from topsearch.utils.recorder import SearchRecorder
 
 current_dir = os.path.dirname(os.path.dirname((os.path.realpath(__file__))))
 
@@ -545,3 +546,35 @@ def test_neighbours_beyond_n_minima_adds_no_pairs():
         assert closest_enumeration(ktn, similarity, coords, beyond) == complete
     # and a small value really does leave pairs unexplored
     assert len(closest_enumeration(ktn, similarity, coords, 1)) < len(complete)
+
+
+def test_write_failure_condition_records_without_coordinates():
+    """ Regression: the recording argument was built before note() could
+        no-op it, so this crashed on the default, non-recording path whenever
+        the sampler held no coordinates. """
+    ktn = KineticTransitionNetwork()
+    camel = Camelback()
+    single_ended = HybridEigenvectorFollowing(camel, 1e-6, 50, 5e-1)
+    sampler = NetworkSampling(ktn, None, None, single_ended, None, None)
+    sampler.recorder = SearchRecorder()
+    single_ended.failure = 'steps'
+    sampler.write_failure_condition()
+    assert sampler.recorder.counts() == {('transition_state',
+                                          'not_converged'): 1}
+    assert sampler.recorder.events[0]['reason'] == 'steps'
+    assert 'structures' not in sampler.recorder.events[0]
+
+
+def test_write_failure_condition_records_the_geometry_it_failed_on():
+    ktn = KineticTransitionNetwork()
+    camel = Camelback()
+    single_ended = HybridEigenvectorFollowing(camel, 1e-6, 50, 5e-1)
+    sampler = NetworkSampling(ktn, None, None, single_ended, None, None)
+    coords = StandardCoordinates(ndim=2, bounds=[(-3.0, 3.0), (-2.0, 2.0)])
+    coords.position = np.array([0.5, -0.25])
+    sampler.coords = coords
+    sampler.recorder = SearchRecorder()
+    single_ended.failure = 'eigenvector'
+    sampler.write_failure_condition()
+    assert_array_equal(sampler.recorder.events[0]['structures'][0],
+                       np.array([0.5, -0.25]))
