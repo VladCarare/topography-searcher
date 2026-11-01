@@ -19,6 +19,7 @@ from topsearch.data.kinetic_transition_network import KineticTransitionNetwork
 from topsearch.global_optimisation.basin_hopping import BasinHopping
 from topsearch.potentials.potential import Potential
 from topsearch.similarity.similarity import StandardSimilarity
+from topsearch.utils.recorder import SearchRecorder, note
 from topsearch.transition_states.hybrid_eigenvector_following import HybridEigenvectorFollowing
 from topsearch.transition_states.nudged_elastic_band import NudgedElasticBand
 from ..analysis.pair_selection import connect_unconnected, \
@@ -80,7 +81,8 @@ class NetworkSampling:
                  n_processes: int = 0,
                  output_level: int = 0,
                  log_dir: str = os.getcwd(),
-                 max_connection_attempts_per_pair = 3) -> None:
+                 max_connection_attempts_per_pair = 3,
+                 recorder: SearchRecorder | None = None) -> None:
         self.ktn = ktn
         self.coords = coords
         self.global_optimiser = global_optimiser
@@ -92,6 +94,7 @@ class NetworkSampling:
         self.logger = logging.getLogger('network_sampling')
         self.log_dir = log_dir
         self.max_connection_attempts_per_pair = max_connection_attempts_per_pair
+        self.recorder = recorder
                                         
         self.output_level = output_level
 
@@ -227,11 +230,19 @@ class NetworkSampling:
             nothing returns an empty list, so the caller can tell them apart.
         """
         try:
-            return self.connection_attempt(pair)
-        except Exception:
+            found = self.connection_attempt(pair)
+        except Exception as error:
             self.logger.warning(f"Connection attempt failed for pair {pair}, "
                                 f"skipping it", exc_info=True)
+            note(self.recorder, 'connection', 'raised', pair=list(pair),
+                 error=f"{type(error).__name__}: {error}")
             return None
+        note(self.recorder, 'connection',
+             'refused' if found is None else
+             ('found_nothing' if len(found) == 0 else 'found'),
+             pair=list(pair),
+             n_found=None if found is None else len(found))
+        return found
 
     def connection_attempt(self, pair: list) -> list:
         """ Perform a connection attempt between a pair of selected minima 
@@ -358,6 +369,9 @@ class NetworkSampling:
 
     def write_failure_condition(self) -> None:
         """ Writes reason for transition state location failure to file """
+        note(self.recorder, 'transition_state', 'not_converged',
+             structures=[self.coords.position],
+             reason=str(self.single_ended_search.failure))
         self.logger.info("TS search did not converge. ")
         if self.single_ended_search.failure == 'SDpaths':
             self.logger.info("Steepest descent paths did not converge\n")

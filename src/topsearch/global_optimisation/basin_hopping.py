@@ -14,6 +14,7 @@ from topsearch.potentials.dft import DensityFunctionalTheory
 from topsearch.potentials.potential import Potential
 from topsearch.similarity.similarity import StandardSimilarity
 from topsearch.utils.parallel import run_parallel
+from topsearch.utils.recorder import SearchRecorder, note
 from tqdm.auto import tqdm, trange
 
 #: Reject a perturbed geometry outright if any pair of atoms is closer than
@@ -57,7 +58,7 @@ class BasinHopping:
                  opt_method: str = 'scipy',
                  ignore_relreduc: bool = False,
                  max_minimisation_steps: int = 200,
-                 record: list | None = None) -> None:
+                 recorder: SearchRecorder | None = None) -> None:
         self.ktn = ktn
         self.potential = potential
         self.similarity = similarity
@@ -66,10 +67,9 @@ class BasinHopping:
         self.opt_method = opt_method
         self.ignore_relreduc = ignore_relreduc
         self.max_minimisation_steps = max_minimisation_steps
-        # Optional per-step log. The caller owns it and whatever it does with
-        # it, so the library stays free of file handling; every step lands in
-        # it, accepted or rejected, with the reason.
-        self.record = record
+        # Optional decision log shared with the other search components.
+        # Every step lands in it, accepted or rejected, with the reason.
+        self.recorder = recorder
 
     def run_batch(self, initial_positions: np.ndarray, coords: type, n_steps: int, conv_crit: float,
                 temperature: float, num_proc=8) -> None:
@@ -141,7 +141,7 @@ class BasinHopping:
                 coords.position = markov_coords
                 continue
             # Kept only for the record, so not copied when nobody asked for one
-            perturbed = None if self.record is None else coords.position.copy()
+            perturbed = None if self.recorder is None else coords.position.copy()
             # Perform local minimisation
             if self.opt_method == 'scipy':
                 min_position, energy, results_dict = \
@@ -208,22 +208,18 @@ class BasinHopping:
     def note_step(self, step: int, verdict: str, before: np.ndarray,
                   after: np.ndarray = None, energy: float = None,
                   results_dict: dict = None) -> None:
-        """ Append one basin hopping step to the caller's record, if they
-            asked for one. `before` is the perturbed geometry handed to the
-            minimiser and `after` what it returned, absent for a step rejected
-            before any minimisation. """
-        if self.record is None:
-            return
-        entry = {'step': step, 'verdict': verdict,
-                 'perturbed': np.array(before, dtype=float).copy(),
-                 'relaxed': None if after is None
-                            else np.array(after, dtype=float).copy(),
-                 'energy': None if energy is None else float(energy),
-                 'warnflag': None if results_dict is None
-                             else int(results_dict['warnflag']),
-                 'n_iterations': None if results_dict is None
-                                 else int(results_dict.get('nit', -1))}
-        self.record.append(entry)
+        """ Record one basin hopping step. `before` is the perturbed geometry
+            handed to the minimiser and `after` what it returned, absent for a
+            step rejected before any minimisation. """
+        structures = [before] if after is None else [before, after]
+        note(self.recorder, 'basin_hopping', verdict,
+             structures=structures,
+             step=step,
+             energy=None if energy is None else float(energy),
+             warnflag=None if results_dict is None
+                      else int(results_dict['warnflag']),
+             n_iterations=None if results_dict is None
+                          else int(results_dict.get('nit', -1)))
 
     def closest_approach(self, coords) -> float:
         """ Smallest distance between any pair of atoms, in Angstrom.

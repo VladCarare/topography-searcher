@@ -10,6 +10,7 @@ from numpy.typing import NDArray
 from topsearch.minimisation import lbfgs
 from topsearch.data.coordinates import MolecularCoordinates, StandardCoordinates
 from topsearch.potentials.potential import Potential
+from topsearch.utils.recorder import SearchRecorder, note
 import traceback
 import logging
 
@@ -103,6 +104,7 @@ class NudgedElasticBand:
                  max_images: int,
                  neb_conv_crit: float,
                  output_level: int = 0,
+                 recorder: SearchRecorder | None = None,
                  ) -> None:
         self.logger = logging.getLogger("NEB")
         self.logger.info(f"NEB parameters: force_constant: {force_constant}, image_density: {image_density}, max_images: {max_images}, neb_conv_crit: {neb_conv_crit}")
@@ -117,6 +119,7 @@ class NudgedElasticBand:
         self.band_bounds = None
         # interpolations refused for atom overlap, kept for inspection
         self.rejected_bands = []
+        self.recorder = recorder
         self.CLEARANCE_SAMPLES = CLEARANCE_SAMPLES
         self.CLEARANCE_MARGIN = CLEARANCE_MARGIN
         self.neb_count = 0
@@ -229,15 +232,25 @@ class NudgedElasticBand:
         distance, which the absolute one cannot see.
         """
         separation = self.closest_contact(band)
-        if separation < MIN_IMAGE_SEPARATION:
-            return separation, (f"atoms {separation:.3f} A apart, below "
-                                f"{MIN_IMAGE_SEPARATION} A")
         fraction = self.nonbonded_fraction(band, coords1)
-        if fraction < MIN_NONBONDED_FRACTION:
-            return fraction, (f"non-bonded atoms at {fraction:.3f} of their "
-                              f"van der Waals sum, below "
-                              f"{MIN_NONBONDED_FRACTION}")
-        return None
+        if separation < MIN_IMAGE_SEPARATION:
+            verdict = (separation, f"atoms {separation:.3f} A apart, below "
+                                   f"{MIN_IMAGE_SEPARATION} A")
+        elif fraction < MIN_NONBONDED_FRACTION:
+            verdict = (fraction, f"non-bonded atoms at {fraction:.3f} of their "
+                                 f"van der Waals sum, below "
+                                 f"{MIN_NONBONDED_FRACTION}")
+        else:
+            verdict = None
+        # Both measures go in the record whichever test fired, so a threshold
+        # can be judged from a finished run rather than only its verdict.
+        note(self.recorder, 'neb',
+             'band_rejected' if verdict else 'band_accepted',
+             structures=[band],
+             separation=float(separation),
+             fraction=float(fraction),
+             reason=None if verdict is None else verdict[1])
+        return verdict
 
     def reject_overlapping(self, band: NDArray,
                            coords1: StandardCoordinates,
