@@ -21,6 +21,7 @@ from topsearch.data.coordinates import (StandardCoordinates,
                                          MolecularCoordinates,
                                          BondingFrameworkError)
 from topsearch.similarity.molecular_similarity import MolecularSimilarity
+from topsearch.utils.recorder import SearchRecorder
 
 current_dir = os.path.dirname(os.path.dirname((os.path.realpath(__file__))))
 
@@ -459,3 +460,71 @@ def test_initial_interpolation3():
                                                          8.78400000e-01, 8.90000000e-01, -1.31750000e+00, 8.78400000e-01,
                                                          -8.90000000e-01, -2.14220000e+00, -4.23900000e-01, 1.23259516e-32,
                                                          1.48038889e+00, 5.05978418e-01, -8.80931252e-01])))
+
+
+def _two_atom_band(separation, n_images=2):
+    """ A band of two atoms held `separation` apart in every image. """
+    image = np.array([0.0, 0.0, 0.0, separation, 0.0, 0.0])
+    return np.tile(image, n_images)
+
+
+def _band_tester(n_images=2):
+    camel = Camelback()
+    double_ended = NudgedElasticBand(camel, 10.0, 50, 10, 1e-2)
+    double_ended.n_images = n_images
+    coords = StandardCoordinates(ndim=6, bounds=[(-5.0, 5.0)]*6)
+    return double_ended, coords
+
+
+def test_unusable_records_an_accepted_band():
+    double_ended, coords = _band_tester()
+    recorder = SearchRecorder()
+    double_ended.recorder = recorder
+    verdict = double_ended.unusable(_two_atom_band(2.0), coords)
+    assert verdict is None
+    assert recorder.counts() == {('neb', 'band_accepted'): 1}
+    assert recorder.events[0]['reason'] is None
+
+
+def test_unusable_records_a_rejected_band_with_its_reason():
+    double_ended, coords = _band_tester()
+    recorder = SearchRecorder()
+    double_ended.recorder = recorder
+    verdict = double_ended.unusable(_two_atom_band(0.5), coords)
+    assert verdict is not None
+    assert recorder.counts() == {('neb', 'band_rejected'): 1}
+    assert 'below' in recorder.events[0]['reason']
+
+
+def test_unusable_records_both_measures_whichever_test_fired():
+    """ Both go in the record even when only one decided the verdict, so a
+        threshold can be judged from a finished run rather than its verdict.
+        This is what shows whether a rejection was a real clash or a bonded
+        pair compressed past an over-tight absolute cutoff. """
+    double_ended, coords = _band_tester()
+    recorder = SearchRecorder()
+    double_ended.recorder = recorder
+    double_ended.unusable(_two_atom_band(0.5), coords)
+    double_ended.unusable(_two_atom_band(2.0), coords)
+    for entry in recorder.events:
+        assert 'separation' in entry
+        assert 'fraction' in entry
+    assert recorder.events[0]['separation'] == pytest.approx(0.5)
+    assert recorder.events[1]['separation'] == pytest.approx(2.0)
+
+
+def test_unusable_keeps_the_band_it_judged():
+    double_ended, coords = _band_tester()
+    recorder = SearchRecorder()
+    double_ended.recorder = recorder
+    band = _two_atom_band(0.5)
+    double_ended.unusable(band, coords)
+    assert np.allclose(recorder.events[0]['structures'][0], band)
+
+
+def test_unusable_without_a_recorder_gives_the_same_verdict():
+    """ Recording is off by default, so this is the path users take. """
+    double_ended, coords = _band_tester()
+    assert double_ended.recorder is None
+    assert double_ended.unusable(_two_atom_band(2.0), coords) is None
+    assert double_ended.unusable(_two_atom_band(0.5), coords) is not None
