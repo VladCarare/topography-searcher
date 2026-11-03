@@ -2,6 +2,7 @@
 
 import pytest
 import ase
+import ase.io
 import numpy as np
 import os.path
 import os
@@ -942,3 +943,31 @@ def test_get_connected_atoms3():
     conn_atoms = coords.get_connected_atoms()
     assert conn_atoms == [['C', 'H', 'H', 'O'], ['C', 'H', 'H', 'H'],
                           ['C', 'H'], ['C'], ['C'], ['C'], ['C'], ['C'], ['O']]
+
+def test_same_bonds_detects_a_migration():
+    """A bond swapped for another of the same element pair is still a change.
+
+    The structure here keeps the edge count and the multiset of element-pair
+    labels identical -- one C-H lost, one C-H gained -- so a comparison of
+    counts and labels cannot see it. Only the atom pairs differ. This is what
+    a hydrogen migrating between two carbons looks like, which the landscape
+    searches produce in quantity.
+    """
+    species = ['C', 'C', 'H', 'H']
+    position = np.array([0.0, 0.0, 0.0,
+                         1.54, 0.0, 0.0,
+                         -1.09, 0.0, 0.0,
+                         2.63, 0.0, 0.0])
+    coords = MolecularCoordinates(species, position.copy())
+    reference = {frozenset(e) for e in coords.reference_bonds.edges()}
+    assert reference == {frozenset((0, 1)), frozenset((0, 2)), frozenset((1, 3))}
+    # Move H2 off C0 and onto C1. Same count, same labels, different topology.
+    coords.position[6:9] = np.array([1.54, 1.09, 0.0])
+    migrated = {frozenset(e) for e in coords.get_bonds().edges()}
+    assert migrated == {frozenset((0, 1)), frozenset((1, 2)), frozenset((1, 3))}
+    assert len(migrated) == len(reference)
+    labels = lambda bonds: sorted(
+        tuple(sorted((species[u], species[v]))) for u, v in
+        (tuple(b) for b in bonds))
+    assert labels(migrated) == labels(reference)
+    assert coords.same_bonds() is False

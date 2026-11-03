@@ -277,23 +277,37 @@ class MolecularCoordinates(AtomicCoordinates):
 
     def same_bonds(self) -> bool:
         """ Compares the bonding framework of the current coordinates
-            with the initial coordinates (self.reference_bonds) """
-        current_bonds = self.get_bonds()
-        if len(current_bonds.edges()) != len(self.reference_bonds.edges()):
-            return False
-        # Same length so compute the types of bonds
-        current_bond_labels = []
-        for u, v in current_bonds.edges():
-            current_bond_labels.append(sorted([self.atom_labels[u],
-                                               self.atom_labels[v]]))
-        ref_bond_labels = []
-        for u, v in self.reference_bonds.edges():
-            ref_bond_labels.append(sorted([self.atom_labels[u],
-                                           self.atom_labels[v]]))
-        # Compare the sorted lists of bonds to test similarity
-        if sorted(current_bond_labels) == sorted(ref_bond_labels):
-            return True
-        return False
+            with the initial coordinates (self.reference_bonds).
+
+            Tested as graph isomorphism with elements matched, which is
+            the weakest test that answers the question actually being
+            asked: is this the same molecule, however its equivalent atoms
+            happen to be labelled. Swapping two equivalent atoms must pass,
+            since nothing about the structure has changed. A migration must
+            fail, because a hydrogen moving from one carbon to another is a
+            different molecule -- and accepting it lets a global
+            optimisation continue from a species it was not asked to
+            explore, with its cached dihedrals still naming a bond that no
+            longer exists.
+
+            Comparing the number of bonds and the multiset of element-pair
+            labels, as an earlier version did, is permutation invariant but
+            too weak: one C-H lost and one C-H gained leaves both unchanged.
+            Comparing atom pairs directly is too strong, and rejects the
+            relabelling.
+        """
+        current = self.get_bonds()
+        reference = self.reference_bonds.copy()
+        elements = {i: self.atom_labels[i] for i in range(self.n_atoms)}
+        for graph in (current, reference):
+            # An atom that has come away entirely leaves no edge, so the
+            # node sets must be made explicit before they are compared.
+            graph.add_nodes_from(range(self.n_atoms))
+            nx.set_node_attributes(graph, elements, "element")
+        return nx.is_isomorphic(
+            current, reference,
+            node_match=nx.algorithms.isomorphism.categorical_node_match(
+                "element", None))
 
     def get_connected_atoms(self) -> list:
         """ Get the connected atom labels of each atom in molecule """
