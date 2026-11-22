@@ -9,7 +9,7 @@ keywords = ["machine-learning", "chemistry", "topography", "landscapes", "explai
 repository = "https://github.com/IBM/topography-searcher/"
 
 [tool.poetry.dependencies]
-python = ">=3.10,<3.13"
+python = ">=3.10,<3.14"
 matplotlib = "^3.8.3"
 networkx = "^3.2.1"
 scipy = "^1.11.3"
