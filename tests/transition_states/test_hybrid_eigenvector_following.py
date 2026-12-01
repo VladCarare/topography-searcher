@@ -634,3 +634,195 @@ def test_n_steps_is_reset_between_runs():
     result = single_ended.run(coords)
     assert result[0] is None
     assert single_ended.n_steps == 0
+
+
+# Relaxing the other directions when the lowest curvature is positive
+
+class CoupledSaddle(Potential):
+    """ f = (c y^2 - eps) x^2 + x^4 + y^2, with an index-one saddle at the
+        origin and minima at (+-sqrt(eps/2), 0). Along x the surface is a
+        bowl wherever |y| > sqrt(eps/c), so from a start where y is not yet
+        relaxed the lowest curvature is positive, only because of y """
+
+    def __init__(self, eps: float = 0.6, c: float = 10.0) -> None:
+        self.atomistic = False
+        self.eps = eps
+        self.c = c
+
+    def function(self, position):
+        x, y = position
+        return (self.c*y**2 - self.eps)*x**2 + x**4 + y**2
+
+    def gradient(self, position):
+        x, y = position
+        return np.array([2.0*(self.c*y**2 - self.eps)*x + 4.0*x**3,
+                         2.0*self.c*x**2*y + 2.0*y])
+
+
+class Bowl(Potential):
+    """ f = 0.025 x^2 + 0.5 y^2: one minimum, and no saddle anywhere """
+
+    def __init__(self) -> None:
+        self.atomistic = False
+
+    def function(self, position):
+        x, y = position
+        return 0.025*x**2 + 0.5*y**2
+
+    def gradient(self, position):
+        x, y = position
+        return np.array([0.05*x, y])
+
+
+def subspace_minimisations_in_one_step(mocker, eigenvalue, eig_steps,
+                                       **options):
+    """ Take one step on Camelback from (0.5, 0.5) with the eigenvector
+        search stubbed to return the x direction with the given eigenvalue,
+        and return the positions the subspace minimisation was called at """
+    camel = Camelback()
+    hef = HybridEigenvectorFollowing(camel, 1e-6, 1, 5e-1,
+                                     max_eig_steps_for_subspace=5, **options)
+    mocker.patch.object(hef, 'get_smallest_eigenvector',
+                        return_value=(np.array([1.0, 0.0]), eigenvalue,
+                                      eig_steps))
+    called_at = []
+
+    def record(coords, eigenvector):
+        called_at.append(coords.position.copy())
+        return coords.position.copy(), camel.function(coords.position), {}
+
+    mocker.patch.object(hef, 'subspace_minimisation', side_effect=record)
+    coords = StandardCoordinates(ndim=2, bounds=[(-3.0, 3.0), (-2.0, 2.0)])
+    coords.position = np.array([0.5, 0.5])
+    hef.run(coords)
+    return called_at
+
+
+@pytest.mark.parametrize("eigenvalue", [0.5, 0.0])
+def test_positive_curvature_skips_the_subspace_minimisation_by_default(
+        mocker, eigenvalue):
+    """ The default keeps v0.1.8's behaviour: at a lowest eigenvalue of zero
+        or above, a fixed step along the softest direction and nothing else """
+    assert subspace_minimisations_in_one_step(mocker, eigenvalue, 1) == []
+
+
+@pytest.mark.parametrize("eigenvalue", [0.5, 0.0])
+def test_relax_at_positive_curvature_minimises_after_the_fixed_step(
+        mocker, eigenvalue):
+    """ The other directions are relaxed from where the fixed step along the
+        softest direction ended, (0.5, 0.5) + 0.1 x """
+    called_at = subspace_minimisations_in_one_step(
+        mocker, eigenvalue, 1, relax_at_positive_curvature=True)
+    assert len(called_at) == 1
+    assert called_at[0] == pytest.approx(np.array([0.6, 0.5]))
+
+
+def test_relax_at_positive_curvature_ignores_the_eigenvector_guard(mocker):
+    """ max_eig_steps_for_subspace holds back the minimisation while a
+        negative mode is still turning; it does not apply at positive
+        curvature, where there is no settled mode to protect """
+    called_at = subspace_minimisations_in_one_step(
+        mocker, 0.5, 10, relax_at_positive_curvature=True)
+    assert len(called_at) == 1
+
+
+@pytest.mark.parametrize("relax", [False, True])
+@pytest.mark.parametrize("eig_steps, minimised", [(1, True), (10, False)])
+def test_relax_at_positive_curvature_leaves_negative_curvature_alone(
+        mocker, relax, eig_steps, minimised):
+    """ At negative curvature the guarded minimisation is the same with the
+        option on or off """
+    called_at = subspace_minimisations_in_one_step(
+        mocker, -0.5, eig_steps, relax_at_positive_curvature=relax)
+    assert (len(called_at) == 1) is minimised
+
+
+@pytest.mark.parametrize("relax", ["False", 1, None])
+def test_relax_at_positive_curvature_must_be_a_bool(relax):
+    """ A string such as "False" would otherwise switch the option on """
+    with pytest.raises(TypeError):
+        HybridEigenvectorFollowing(Camelback(), 1e-6, 50, 5e-1,
+                                   relax_at_positive_curvature=relax)
+
+
+def test_relaxing_at_positive_curvature_finds_the_saddle_default_misses():
+    """ From (0.02, 0.3) the lowest curvature is positive only because y is
+        not yet relaxed. Default HEF never relaxes y and does not converge.
+        Relaxing y, here with no fixed step, uncovers the negative mode and
+        HEF converges to the saddle at the origin. With the default 0.1 step
+        the relaxed climb walks up the x bowl instead (next test) """
+    start = np.array([0.02, 0.3])
+    bounds = [(-5.0, 5.0), (-5.0, 5.0)]
+    potential = CoupledSaddle()
+    assert np.linalg.eigvalsh(potential.hessian(start.copy()))[0] > 0.0
+
+    coords = StandardCoordinates(ndim=2, bounds=bounds)
+    coords.position = start.copy()
+    default = HybridEigenvectorFollowing(potential, 1e-6, 50, 5e-1)
+    assert default.run(coords)[0] is None
+    assert default.failure == 'steps'
+
+    coords = StandardCoordinates(ndim=2, bounds=bounds)
+    coords.position = start.copy()
+    relaxing = HybridEigenvectorFollowing(potential, 1e-6, 50, 5e-1,
+                                          positive_eigenvalue_step=0.0,
+                                          relax_at_positive_curvature=True)
+    ts, e_ts, plus_min, e_plus, minus_min, e_minus, eig = relaxing.run(coords)
+    assert ts == pytest.approx(np.array([0.0, 0.0]), abs=1e-4)
+    well = math.sqrt(potential.eps/2.0)
+    assert sorted([plus_min[0], minus_min[0]]) == pytest.approx([-well, well],
+                                                                abs=1e-3)
+    assert [plus_min[1], minus_min[1]] == pytest.approx([0.0, 0.0], abs=1e-3)
+
+
+def test_relax_at_positive_curvature_rejects_a_point_on_the_boundary():
+    """ With the 0.1 step on CoupledSaddle the relaxed climb walks up the x
+        bowl to the edge of the box, where the gradient test ignores the
+        bounded direction. The curvature there is positive, so the search
+        must fail rather than return the point as a transition state """
+    np.random.seed(0)
+    coords = StandardCoordinates(ndim=2, bounds=[(-5.0, 5.0), (-5.0, 5.0)])
+    coords.position = np.array([0.02, 0.3])
+    hef = HybridEigenvectorFollowing(CoupledSaddle(), 1e-6, 50, 5e-1,
+                                     relax_at_positive_curvature=True)
+    assert hef.run(coords)[0] is None
+    assert hef.failure == 'invalid_ts'
+
+
+@pytest.mark.parametrize("step", [0.0, 0.1])
+def test_relax_at_positive_curvature_rejects_a_point_with_no_negative_mode(
+        step):
+    """ Relaxing the other directions removes the gradient that otherwise
+        stops the search converging away from a saddle. On a bowl with no
+        saddle at all the search must fail, not return a point near the
+        minimum as a transition state """
+    coords = StandardCoordinates(ndim=2, bounds=[(-5.0, 5.0), (-5.0, 5.0)])
+    coords.position = np.array([0.05, 0.3])
+    hef = HybridEigenvectorFollowing(Bowl(), 1e-2, 50, 5e-1,
+                                     positive_eigenvalue_step=step,
+                                     relax_at_positive_curvature=True)
+    assert hef.run(coords)[0] is None
+    assert hef.failure == 'invalid_ts'
+
+
+@pytest.mark.parametrize("relax, eigenvalue, rejected",
+                         [(True, 0.0, True), (True, -0.5, False),
+                          (False, 0.0, False), (False, 0.5, False)])
+def test_converged_point_is_checked_for_a_negative_mode_only_with_relax(
+        mocker, relax, eigenvalue, rejected):
+    """ Once the gradient test passes, a point whose recomputed smallest
+        eigenvalue is zero or above is rejected with the option on, and
+        returned as in v0.1.8 with it off """
+    camel = Camelback()
+    hef = HybridEigenvectorFollowing(camel, 1e-6, 1, 5e-1,
+                                     relax_at_positive_curvature=relax)
+    mocker.patch.object(hef, 'get_smallest_eigenvector',
+                        return_value=(np.array([1.0, 0.0]), eigenvalue, 1))
+    mocker.patch.object(hef, 'test_convergence', return_value=True)
+    mocker.patch.object(hef, 'steepest_descent',
+                        return_value=(np.zeros(2), 0.0, np.ones(2), 1.0))
+    coords = StandardCoordinates(ndim=2, bounds=[(-3.0, 3.0), (-2.0, 2.0)])
+    coords.position = np.array([0.5, 0.5])
+    ts = hef.run(coords)[0]
+    assert (ts is None) is rejected
+    assert (hef.failure == 'invalid_ts') is rejected

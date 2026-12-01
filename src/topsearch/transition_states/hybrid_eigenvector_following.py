@@ -42,6 +42,15 @@ class HybridEigenvectorFollowing:
     positive_eigenvalue_step : float
         The size of a step along the eigenvector corresponding to the smallest
         eigenvalue, when it is still positive
+    relax_at_positive_curvature : bool
+        Whether to also minimise in the subspace orthogonal to the eigenvector
+        after a step taken at positive curvature, without the
+        max_eig_steps_for_subspace guard. Off by default, which takes only the
+        fixed step there. When on, a converged point whose smallest eigenvalue
+        is not negative is rejected (failure 'invalid_ts'), since the
+        relaxation lets the gradient test pass away from a saddle. Meant for
+        unbounded molecular starts near a saddle; the search can still reach
+        a different saddle, so callers should check which one they got
     pushoff : float
         The size of the displacement along the eigenvector when finding
         connected minima for each transition state
@@ -67,7 +76,12 @@ class HybridEigenvectorFollowing:
                  eigenvalue_conv_crit: float = 1e-5,
                  max_eig_steps_for_subspace: int = 5,
                  output_level: int = 0,
-                 tag: str = '') -> None:
+                 tag: str = '',
+                 *,
+                 relax_at_positive_curvature: bool = False) -> None:
+        if not isinstance(relax_at_positive_curvature, (bool, np.bool_)):
+            raise TypeError("relax_at_positive_curvature must be a bool, got "
+                            f"{relax_at_positive_curvature!r}")
         self.potential = potential
         self.ts_conv_crit = ts_conv_crit
         self.ts_steps = ts_steps
@@ -77,8 +91,12 @@ class HybridEigenvectorFollowing:
         self.positive_eigenvalue_step = positive_eigenvalue_step
         self.eigenvalue_conv_crit = eigenvalue_conv_crit
         # Subspace minimisation is skipped while the uphill direction is
-        # still moving; see the use site. Set to None to always minimise.
+        # still moving; see the use site. Set to None to always minimise at
+        # negative curvature.
         self.max_eig_steps_for_subspace = max_eig_steps_for_subspace
+        # Minimise in the subspace after positive-curvature steps too; see the
+        # use site.
+        self.relax_at_positive_curvature = bool(relax_at_positive_curvature)
         self.pushoff = pushoff
         self.eigenvector_bounds = None
         self.failure = None
@@ -92,6 +110,8 @@ class HybridEigenvectorFollowing:
         self.logger.info("ts_conv_crit = %e, ts_steps = %im", ts_conv_crit, ts_steps)
         self.logger.info("steepest_descent_conv_crit = %e, max_uphill_step_size = %e, min_uphill_step_size = %e", steepest_descent_conv_crit, max_uphill_step_size, min_uphill_step_size)
         self.logger.info("positive_eigenvalue_step = %e, eigenvalue_conv_crit= %e", positive_eigenvalue_step, eigenvalue_conv_crit)
+        self.logger.info("relax_at_positive_curvature = %s",
+                         relax_at_positive_curvature)
 
     def run(self, coords: StandardCoordinates, tag: str = '') -> tuple:
         """ Perform a single-ended transition state search starting from 
@@ -145,9 +165,16 @@ class HybridEigenvectorFollowing:
             # LJ13 over 30 seeds, dropping this guard does not find a
             # different saddle - it exhausts ts_steps without converging 7
             # times instead of 1.
-            if eigenvalue < 0.0 and (self.max_eig_steps_for_subspace is None
-                                     or eig_steps <
-                                     self.max_eig_steps_for_subspace):
+            if eigenvalue < 0.0:
+                relax = (self.max_eig_steps_for_subspace is None
+                         or eig_steps < self.max_eig_steps_for_subspace)
+            else:
+                # By default only the fixed step is taken here, so when the
+                # curvature is positive only because other directions are
+                # unrelaxed the search does not converge. There is no settled
+                # negative mode for the guard above to protect.
+                relax = self.relax_at_positive_curvature
+            if relax:
                 subspace_pos, energy, results_dict = \
                     self.subspace_minimisation(coords, eigenvector)
                 coords.position = subspace_pos
@@ -169,6 +196,12 @@ class HybridEigenvectorFollowing:
                                                   upper_bounds)
                 # If not valid TS then return
                 if eigenvector is None:
+                    return None, None, None, None, None, None, None
+                # Relaxing at positive curvature removes the gradient that
+                # otherwise stops the gradient test passing off a saddle, so
+                # with it on, a point with no negative mode is not a TS
+                if self.relax_at_positive_curvature and eigenvalue >= 0.0:
+                    self.failure = 'invalid_ts'
                     return None, None, None, None, None, None, None
                 # Find the steepest descent paths from transition state
                 plus_minimum, e_plus, minus_minimum, e_minus = \
